@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <title>AI Upscaler — Tiled (Client)</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+        body {
+            font-family: system-ui;
+            padding: 18px;
+            background: #071028;
+            color: #e6f0ff
+        }
+        
+        .wrap {
+            max-width: 1100px;
+            margin: 0 auto
+        }
+        
+        .card {
+            background: #0f1724;
+            padding: 14px;
+            border-radius: 10px;
+            border: 1px solid #26314f
+        }
+        
+        input,
+        button {
+            padding: 8px;
+            border-radius: 8px;
+            background: #071024;
+            color: #e6f0ff;
+            border: 1px solid #26314f
+        }
+        
+        label {
+            display: block;
+            margin: 6px 0 4px
+        }
+        
+        .row {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            flex-wrap: wrap
+        }
+        
+        canvas {
+            width: 100%;
+            height: auto;
+            background: #081024;
+            border-radius: 8px;
+            border: 1px dashed #2a3557
+        }
+        
+        .muted {
+            color: #a9bfdc;
+            font-size: 0.9rem
+        }
+        
+        .grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            margin-top: 12px
+        }
+        
+        .log {
+            font-family: monospace;
+            background: #071025;
+            padding: 8px;
+            border-radius: 8px;
+            height: 120px;
+            overflow: auto;
+            border: 1px solid #16223e
+        }
+        
+        #runBtn:hover {
+            background-color: #0d94a9;
+            color: black;
+        }
+        
+        #downloadBtn:hover {
+            background-color: #37a90d;
+            color: black;
+        }
+        
+        .bar {
+            height: 10px;
+            background: linear-gradient(90deg, #22d3ee, #4f46e5);
+            width: 0
+        }
+        
+        .progress {
+            height: 10px;
+            background: #0c1830;
+            border-radius: 999px;
+            overflow: hidden
+        }
+        
+        @media(max-width:900px) {
+            .grid {
+                grid-template-columns: 1fr
+            }
+        }
+        
+        .small-muted {
+            font-size: 0.9rem;
+            color: #9fb5dd;
+            margin-top: 8px
+        }
+    </style>
+</head>
+
+<body>
+    <div class="wrap">
+        <h1>AI Upscaler — Tiled Client</h1>
+
+        <div class="card">
+            <label>Backend (configured)</label>
+
+            <!-- ===== SET YOUR PUBLIC BACKEND URL HERE =====
+         Edit this string to your backend HTTPS URL (ngrok or production).
+         Example: const NGROK_BASE_URL = "https://abcd1234.ngrok-free.app";
+         WARNING: this is client-side and visible to anyone who views source.
+    -->
+            <script>
+                // Load token.txt from same folder (synchronous XHR so the rest of the script
+                // runs with NGROK_BASE_URL already set). Ensure this HTML is served over HTTP(S)
+                // and token.txt is accessible from the same origin.
+                var NGROK_BASE_URL = "";
+                try {
+                    var xhr = new XMLHttpRequest();
+                    xhr.open('GET', 'token.txt', false); // synchronous on purpose
+                    xhr.send(null);
+                    if (xhr.status === 200 || (xhr.status === 0 && xhr.responseText)) {
+                        NGROK_BASE_URL = (xhr.responseText || '').trim();
+                    } else {
+                        console.warn('Could not load token.txt, status:', xhr.status);
+                    }
+                } catch (e) {
+                    console.warn('Error loading token.txt:', e);
+                }
+            </script>
+
+            <div class="small-muted">USING ALL CORES</div>
+
+            <div style="margin-top:8px" class="row">
+                <input id="file" type="file" accept="image/*" />
+                <label>Tile size</label>
+                <input id="tileSize" type="number" value="128" min="32" style="width:90px" />
+                <label>Overlap</label>
+                <input id="overlap" type="number" value="0" min="0" style="width:70px" />
+                <label>Concurrency</label>
+                <input id="concurrency" type="number" value="" placeholder="auto" min="1" style="width:80px" />
+                <label>Retries</label>
+                <input id="retryAttempts" type="number" value="5" min="0" style="width:70px" />
+                <label>Timeout (s)</label>
+                <input id="requestTimeout" type="number" value="30" min="5" style="width:80px" />
+                <label>Scale (optional)</label>
+                <input id="scaleInput" type="number" placeholder="auto" min="1" style="width:80px" />
+                <button id="runBtn">Upscale</button>
+                <button id="downloadBtn" disabled>Download</button>
+            </div>
+
+            <div class="muted" style="margin-top:8px">Return type of file is PNG</div>
+        </div>
+
+        <div class="grid">
+            <div class="card">
+                <h3>Input & Progress</h3>
+                <div class="progress" style="margin-bottom:8px">
+                    <div id="bar" class="bar"></div>
+                </div>
+                <div class="row" style="justify-content:space-between">
+                    <div id="stats" class="muted">0 / 0</div>
+                    <div id="eta" class="muted">—</div>
+                </div>
+                <canvas id="inputCanvas"></canvas>
+                <div style="margin-top:8px" class="muted">Logs:</div>
+                <div id="log" class="log"></div>
+            </div>
+
+            <div class="card">
+                <h3>Upscaled Result</h3>
+                <canvas id="resultCanvas"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /* CONFIG */
+        const UPSCALE_ENDPOINT = "/upscale";
+
+        /* DOM */
+        const fileEl = document.getElementById('file');
+        const runBtn = document.getElementById('runBtn');
+        const downloadBtn = document.getElementById('downloadBtn');
+        const inputCanvas = document.getElementById('inputCanvas');
+        const resultCanvas = document.getElementById('resultCanvas');
+        const bar = document.getElementById('bar');
+        const statsEl = document.getElementById('stats');
+        const etaEl = document.getElementById('eta');
+        const logEl = document.getElementById('log');
+        const tileSizeEl = document.getElementById('tileSize');
+        const overlapEl = document.getElementById('overlap');
+        const concurrencyEl = document.getElementById('concurrency');
+        const retryAttemptsEl = document.getElementById('retryAttempts');
+        const requestTimeoutEl = document.getElementById('requestTimeout');
+        const scaleInputEl = document.getElementById('scaleInput');
+
+        /* Check backend constant early */
+        (function() {
+            if (typeof NGROK_BASE_URL === 'undefined' || !NGROK_BASE_URL || !NGROK_BASE_URL.trim()) {
+                alert('NGROK_BASE_URL is empty — set the backend URL in index.html before using this page.');
+                throw new Error('NGROK_BASE_URL not configured');
+            }
+        })();
+
+        /* Helpers */
+        function log(...args) {
+            logEl.textContent += args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ') + '\n';
+            logEl.scrollTop = logEl.scrollHeight;
+        }
+
+        function errlog(...args) {
+            log('ERR:', ...args);
+        }
+
+        function sanitizeBaseUrl(raw) {
+            if (!raw) return '';
+            try {
+                const u = new URL(raw);
+                if (u.protocol.startsWith('http')) return raw.replace(/\/$/, '');
+            } catch (e) {}
+            return raw.trim().replace(/\/$/, '');
+        }
+
+        function sleep(ms) {
+            return new Promise(r => setTimeout(r, ms));
+        }
+
+        function updateProgress(done, total, t0) {
+            statsEl.textContent = `${done} / ${total}`;
+            const pct = total ? Math.round((done / total) * 100) : 0;
+            bar.style.width = pct + '%';
+            if (done > 0) {
+                const elapsed = (performance.now() - t0) / 1000;
+                etaEl.textContent = `~${Math.round((total-done)*(elapsed/done))}s`;
+            } else etaEl.textContent = '—';
+        }
+
+        function blobFromCanvasRegion(srcCanvas, x, y, w, h) {
+            const c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            c.getContext('2d').drawImage(srcCanvas, x, y, w, h, 0, 0, w, h);
+            return new Promise(r => c.toBlob(r, 'image/png'));
+        }
+        async function loadImageToCanvas(file) {
+            const url = URL.createObjectURL(file);
+            const img = new Image();
+            img.src = url;
+            await img.decode();
+            inputCanvas.width = img.naturalWidth;
+            inputCanvas.height = img.naturalHeight;
+            inputCanvas.getContext('2d').drawImage(img, 0, 0);
+            URL.revokeObjectURL(url);
+            return {
+                width: img.naturalWidth,
+                height: img.naturalHeight
+            };
+        }
+
+        /* upscaleTile uses only the NGROK_BASE_URL constant */
+        async function upscaleTile(tileBlob) {
+            const base = sanitizeBaseUrl(NGROK_BASE_URL);
+            if (!base) throw new Error('Backend not configured');
+            const retryAttempts = Math.max(0, parseInt(retryAttemptsEl.value || '3', 10));
+            const timeoutSeconds = Math.max(5, parseInt(requestTimeoutEl.value || '30', 10));
+            let attempt = 0;
+            while (true) {
+                attempt++;
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), timeoutSeconds * 1000);
+                try {
+                    const fd = new FormData();
+                    fd.append('image', tileBlob, 'tile.png');
+                    const url = base + UPSCALE_ENDPOINT;
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        body: fd,
+                        signal: controller.signal
+                    });
+                    clearTimeout(timeoutId);
+                    if (!res.ok) {
+                        const text = await res.text().catch(() => res.statusText);
+                        throw new Error(`Backend ${res.status}: ${text}`);
+                    }
+                    return await res.blob();
+                } catch (err) {
+                    clearTimeout(timeoutId);
+                    const isAbort = err.name === 'AbortError';
+                    if (attempt <= retryAttempts) {
+                        const backoffMs = Math.min(20000, Math.pow(2, attempt) * 300) + Math.floor(Math.random() * 300);
+                        console.warn(`Attempt ${attempt} failed; retrying after ${backoffMs}ms`, err);
+                        await sleep(backoffMs);
+                        continue;
+                    }
+                    throw new Error(isAbort ? `Timeout after ${timeoutSeconds}s` : (err.message || err));
+                }
+            }
+        }
+
+        function makeJobs(imgW, imgH, tile, overlap) {
+            const jobs = [];
+            const step = Math.max(1, tile - Math.max(0, overlap));
+            for (let y = 0; y < imgH; y += step) {
+                for (let x = 0; x < imgW; x += step) {
+                    const w = Math.min(tile, imgW - x),
+                        h = Math.min(tile, imgH - y);
+                    jobs.push({
+                        x,
+                        y,
+                        w,
+                        h
+                    });
+                }
+            }
+            return jobs;
+        }
+
+        /* Main */
+        runBtn.addEventListener('click', async() => {
+            runBtn.disabled = true;
+            downloadBtn.disabled = true;
+            logEl.textContent = '';
+            try {
+                const file = fileEl.files[0];
+                if (!file) throw new Error('Pick an image file first.');
+                const tile = Math.max(32, parseInt(tileSizeEl.value || '128', 10));
+                const overlap = Math.max(0, parseInt(overlapEl.value || '0', 10));
+                let concurrency = parseInt(concurrencyEl.value || '0', 10);
+                const autoCores = navigator.hardwareConcurrency || 4;
+                if (!concurrency || concurrency < 1) concurrency = Math.max(1, Math.floor(autoCores / 2));
+                const explicitScale = parseInt(scaleInputEl.value || '0', 10) || null;
+
+                log('Config -> tile', tile, 'overlap', overlap, 'concurrency', concurrency, 'scale', explicitScale ? '(user)' + explicitScale : 'auto');
+
+                const {
+                    width: imgW,
+                    height: imgH
+                } = await loadImageToCanvas(file);
+                const jobs = makeJobs(imgW, imgH, tile, overlap);
+                if (!jobs.length) throw new Error('No tiles created (image too small?)');
+                log('Tiles to process:', jobs.length);
+
+                let done = 0;
+                const t0 = performance.now();
+                updateProgress(done, jobs.length, t0);
+                const buffered = [];
+                let scale = explicitScale;
+
+                const tryCreateResultCanvas = (detectedScale) => {
+                    scale = detectedScale || scale;
+                    if (!scale) return false;
+                    resultCanvas.width = imgW * scale;
+                    resultCanvas.height = imgH * scale;
+                    if (buffered.length) {
+                        const ctx = resultCanvas.getContext('2d');
+                        for (const b of buffered) ctx.drawImage(b.bitmap, b.job.x * scale, b.job.y * scale, b.job.w * scale, b.job.h * scale);
+                        buffered.length = 0;
+                    }
+                    return true;
+                };
+
+                const q = jobs.slice();
+                const workers = Array.from({
+                    length: concurrency
+                }, () => (async() => {
+                    while (q.length) {
+                        const job = q.shift();
+                        try {
+                            const tileBlob = await blobFromCanvasRegion(inputCanvas, job.x, job.y, job.w, job.h);
+                            const outBlob = await upscaleTile(tileBlob);
+                            const bitmap = await createImageBitmap(outBlob);
+                            if (!scale) {
+                                const detected = Math.round(bitmap.width / job.w) || null;
+                                if (detected) {
+                                    log('Detected scale =', detected);
+                                    tryCreateResultCanvas(detected);
+                                } else log('Could not detect scale from tile', job.x, job.y);
+                            }
+                            if (!scale) buffered.push({
+                                job,
+                                bitmap
+                            });
+                            else {
+                                const ctx = resultCanvas.getContext('2d');
+                                ctx.drawImage(bitmap, job.x * scale, job.y * scale, job.w * scale, job.h * scale);
+                            }
+                        } catch (e) {
+                            errlog('Tile failed at', job.x, job.y, e.message || e);
+                            if (scale && resultCanvas.getContext) {
+                                const ctx = resultCanvas.getContext('2d');
+                                ctx.fillStyle = 'rgba(255,80,80,0.25)';
+                                ctx.fillRect(job.x * scale, job.y * scale, job.w * scale, job.h * scale);
+                            }
+                        } finally {
+                            done++;
+                            updateProgress(done, jobs.length, t0);
+                        }
+                    }
+                })());
+
+                if (explicitScale) tryCreateResultCanvas(explicitScale);
+                await Promise.all(workers);
+
+                if (!scale && buffered.length) {
+                    const first = buffered[0];
+                    const detected = Math.round(first.bitmap.width / first.job.w) || null;
+                    if (detected) {
+                        log('Detected scale at end =', detected);
+                        tryCreateResultCanvas(detected);
+                    }
+                }
+                if (!scale) {
+                    log('Scale not detected; assuming 1');
+                    tryCreateResultCanvas(1);
+                }
+
+                downloadBtn.disabled = false;
+                log('Finished — you can download the result.');
+            } catch (err) {
+                alert('Error: ' + (err.message || err));
+                errlog(err);
+            } finally {
+                runBtn.disabled = false;
+            }
+        });
+
+        /* Download with fixed filename */
+        downloadBtn.addEventListener('click', () => {
+            const filename = 'upscaled(SpiralTool.Online).png';
+            resultCanvas.toBlob(b => {
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(b);
+                a.download = filename;
+                a.click();
+                URL.revokeObjectURL(a.href);
+            }, 'image/png');
+        });
+    </script>
+</body>
+
+</html>
